@@ -214,6 +214,20 @@ def test_each_visitor_gets_their_own_anonymous_identity(client_factory):
     assert first and second and first != second
 
 
+def test_the_html_form_refuses_with_a_way_to_pay(client, monkeypatch):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_dummy")
+    monkeypatch.setattr(entitlements, "ANON_QUOTA", 1)
+
+    # The test client follows the 303 to the saved document.
+    first = client.post("/ask", data=QUESTION)
+    assert first.status_code == 200, first.text[:200]
+
+    response = client.post("/ask", data=QUESTION)
+    assert response.status_code == 402
+    assert "used your free answers" in response.text
+    assert 'href="/pricing"' in response.text
+
+
 def test_one_visitor_cannot_spend_anothers_quota(client_factory, monkeypatch):
     from src.api.routes import answers as answers_route
 

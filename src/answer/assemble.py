@@ -190,6 +190,7 @@ def assemble(
     #     settled" must not have that caveat replaced by confident prose, and a
     #     refusal must not spend a call to produce what §3.7 forbids.
     thesis_claims = [thesis_claim]
+    thesis_model = MODEL
     if synthesize is not None and sufficiency is Sufficiency.SUFFICIENT:
         pool = {c.id: c for group in by_predicate.values() for c in group}
         kept, _dropped = write(
@@ -202,6 +203,7 @@ def assemble(
             limit=6,
         )
         if kept:
+            thesis_model = getattr(synthesize, "model", MODEL)
             cited = list(dict.fromkeys(cid for p in kept for cid in p.claim_ids))
             thesis_claims += [pool[cid] for cid in cited if cid != thesis_claim.id]
             thesis_text = _identity_sentence(work) + " " + " ".join(p.text for p in kept)
@@ -347,7 +349,7 @@ def assemble(
             f"Answer rests on {len(cited)} cited "
             f"source{'' if len(cited) == 1 else 's'}." if thin else None
         ),
-        model=MODEL,
+        model=thesis_model,
     )
     return answer
 

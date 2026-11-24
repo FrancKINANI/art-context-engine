@@ -203,5 +203,12 @@ def write(
     window = list(claims)
     if not window:
         return [], []
-    proposals = list(synthesize(window, question))[:limit]
+    try:
+        proposals = list(synthesize(window, question))[:limit]
+    except Exception:
+        # A provider that times out, returns 429 or answers nonsense is a
+        # missing flourish, not a missing document. The assembler already wrote
+        # a deterministic thesis over the same claims; dropping the model's
+        # sentences keeps the document honest and the site up.
+        return [], []
     return gate(proposals, window, sources, known_values=known_values)

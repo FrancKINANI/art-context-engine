@@ -33,6 +33,24 @@ GOLDEN_DIR = DATA_DIR / "golden"
 DEV_SESSION_SECRET = "dev-insecure-secret-change-me"
 
 
+def _key_file(name: str) -> str | None:
+    """A key dropped in the project root, for a dev box.
+
+    Stripped, because an editor that writes a trailing newline should not
+    produce a 401 that looks like a wrong key. The value is read here and never
+    logged; `Settings` keeps it out of its repr.
+    """
+    try:
+        value = (PROJECT_ROOT / name).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def _llm_key() -> str | None:
+    return (os.environ.get("ACE_LLM_API_KEY") or "").strip() or _key_file("ap_key")
+
+
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name)
     if raw is None:
@@ -50,8 +68,17 @@ class Settings:
     reader_jurisdiction: str = field(default_factory=lambda: os.environ.get("ACE_JURISDICTION", "US"))
     max_sources_per_adapter: int = 3
     # LLM is optional and never required for the deterministic path (§4.7).
-    llm_enabled: bool = field(default_factory=lambda: _env_bool("ACE_LLM"))
+    # "off" is the default: a model that is wired but unconfigured spends money
+    # silently, and the deterministic assembler is a complete document.
+    llm_provider: str = field(default_factory=lambda: os.environ.get("ACE_LLM_PROVIDER", "off"))
+    llm_model: str = field(default_factory=lambda: os.environ.get("ACE_LLM_MODEL", ""))
+    # repr=False: a settings object goes into tracebacks and test output, and a
+    # key that leaks there is a key that ends up in a log.
+    llm_api_key: str | None = field(default_factory=_llm_key, repr=False)
     llm_base_url: str = field(default_factory=lambda: os.environ.get("ACE_LLM_BASE_URL", ""))
+    # Writing six sentences is slower than fetching a page, and a slow model is
+    # not a dead one: the 20s adapter budget would cut the thesis off mid-word.
+    llm_timeout: float = field(default_factory=lambda: float(os.environ.get("ACE_LLM_TIMEOUT", "60")))
 
     # ── deployment ────────────────────────────────────────────────────────
     base_url: str = field(default_factory=lambda: os.environ.get("ACE_BASE_URL", "http://localhost:8000"))
@@ -66,7 +93,9 @@ class Settings:
     require_email_verification: bool = field(
         default_factory=lambda: _env_bool("ACE_REQUIRE_EMAIL_VERIFICATION", True)
     )
-    session_secret: str | None = field(default_factory=lambda: os.environ.get("ACE_SESSION_SECRET"))
+    session_secret: str | None = field(
+        default_factory=lambda: os.environ.get("ACE_SESSION_SECRET"), repr=False
+    )
     max_body_bytes: int = field(default_factory=lambda: int(os.environ.get("ACE_MAX_BODY_BYTES", "262144")))
     rate_limit_per_minute: int = field(default_factory=lambda: int(os.environ.get("ACE_RATE_LIMIT", "20")))
     sign_in_limit_per_minute: int = field(
@@ -77,7 +106,9 @@ class Settings:
     smtp_host: str | None = field(default_factory=lambda: os.environ.get("ACE_SMTP_HOST"))
     smtp_port: int = field(default_factory=lambda: int(os.environ.get("ACE_SMTP_PORT", "587")))
     smtp_user: str | None = field(default_factory=lambda: os.environ.get("ACE_SMTP_USER"))
-    smtp_password: str | None = field(default_factory=lambda: os.environ.get("ACE_SMTP_PASSWORD"))
+    smtp_password: str | None = field(
+        default_factory=lambda: os.environ.get("ACE_SMTP_PASSWORD"), repr=False
+    )
     mail_from: str = field(default_factory=lambda: os.environ.get("ACE_MAIL_FROM", "no-reply@localhost"))
 
     @property

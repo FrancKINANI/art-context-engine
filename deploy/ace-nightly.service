@@ -1,0 +1,32 @@
+[Unit]
+Description=Subtext — re-read the cited sources and write the drift digest
+After=network-online.target ace.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ace
+Group=ace
+WorkingDirectory=/srv/ace
+EnvironmentFile=/srv/ace/.env
+
+# One bounded pass over the documents. It shares fetched pages between
+# documents, so the cost is the number of distinct sources, not the number of
+# claims. The unit fails if the job crashes; the next night tries again.
+ExecStart=/srv/ace/.venv/bin/python -m src.nightly --limit 500 --budget 120
+TimeoutStartSec=1800
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/ace/data/runtime
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native

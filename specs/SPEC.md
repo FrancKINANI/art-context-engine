@@ -336,9 +336,9 @@ These rules are the product. Violating them makes the tool a summary generator.
 
 ### 3.9 Work Document (versioned) — the unit of storage
 
-*The model and its rules are built (`src/documents.py`); the answer is still what the
-app stores and renders. Storage, the reader page and the review queue come next — the
-order matters, because a version nothing can display is a table with no readers.*
+*Built: the model, its rules, and the storage (`src/documents.py`, `src/store.py`).
+Every answer appends what it adds to its work's document; the reader page still shows the
+answer. The reader page that opens a location, and the review queue, come next.*
 
 The answer is a **view**. The stored object is one document per work, grown over time,
 versioned on every accepted change. A question opens a **location** in that document —
@@ -403,6 +403,14 @@ Editing rules:
   document. Both refusals are `EditRefused`.
 - Texts are bounded on the model (reading 8 000 chars, dossier entry 4 000, author 64):
   a document a stranger can grow without limit is a database a stranger can fill.
+- **An answer that adds nothing mints no version.** The fingerprint is what the version
+  says (dossier predicate + text, reading text + author), not who asked or when; otherwise
+  the history becomes a log of visits.
+- Storage enforces the same rule with a plain `INSERT`: a reused version id is compared to
+  the stored payload, and different content is `EditRefused` with the transaction rolled
+  back. `INSERT OR REPLACE` would have made an id collision a way to rewrite history.
+- Recording happens after the answer is saved and tolerates a concurrent append
+  (`EditRefused` → no-op): a lost version is not a lost answer.
 - A version is published when it passes the evidence gates (§4.7, §10.6). Below the gate
   it stays a draft, visible to its author and to reviewers.
 - Social posts, forum threads and reviews are **leads**, not evidence: they may tell us
@@ -712,11 +720,26 @@ The thesis is the only block the synthesizer may replace today, and only on a SU
 document: a page already saying "recorded, not settled" must not have that caveat
 overwritten, and a refusal must not spend a call to produce what §3.7 forbids.
 
-**Not built:** the adapter. There is no provider key and no prompt; `Synthesizer` is the
-one function an adapter implements (`claims, question → proposals`), and the gate is what
-makes swapping adapters safe. The gate cannot tell whether a paraphrase is *apt* — a
-sentence assembled from the words of a span can still misread it. That is a review
-problem, and the reason a version is published rather than printed on arrival.
+**Providers** (`src/answer/llm.py`). One contract, three request shapes, and the gate
+does not know which answered:
+
+| `ACE_LLM_PROVIDER` | Endpoint | Auth | Also covers |
+|---|---|---|---|
+| `openai` | `{base}/chat/completions` | `Bearer` | any OpenAI-compatible server (Mistral, Groq, vLLM, LM Studio) |
+| `anthropic` | `{base}/v1/messages` | `x-api-key` | — |
+| `ollama` | `{base}/api/chat` | none | a local model |
+| `off` (default) | — | — | the deterministic assembler |
+
+`ACE_LLM_MODEL`, `ACE_LLM_API_KEY`, `ACE_LLM_BASE_URL` complete the configuration. A remote
+endpoint must be https; http is allowed only on loopback, where Ollama ships. Failures
+raise with the provider and the status — never the key and never the response body, which
+can echo the prompt. The model returns JSON; fences and chatter around it are tolerated,
+malformed items are skipped, and the count is capped at twelve. The document records
+`provider:model`, so a sentence can be traced to the call that wrote it.
+
+**The gate cannot tell whether a paraphrase is apt.** A sentence assembled from the words
+of a span can still misread it. That is a review problem, and the reason a version is
+published rather than printed on arrival.
 
 **Next:** an LLM writer over the same contract. It gets three jobs, and nothing else:
 
@@ -1197,6 +1220,7 @@ art-context-engine/
 │   ├── answer/
 │   │   ├── assemble.py         # sufficiency (§10.6) + assembly (§4.7)
 │   │   ├── writer.py           # the span gate: model output → printable sentences (§4.7)
+│   │   ├── llm.py              # openai-compatible / anthropic / ollama adapters (§4.7)
 │   │   ├── claims.py           # span verification
 │   │   ├── sentences.py        # deterministic sentences from parsed values
 │   │   ├── deepen.py
@@ -1229,6 +1253,14 @@ art-context-engine/
 
 ### Changelog
 
+- **0.4.2** — The document is stored, and the writer has providers. §3.9 gained the
+  storage rules: SQLite tables for documents and versions, a plain `INSERT` (a reused id
+  with different content is refused, not overwritten), a content fingerprint so an answer
+  that adds nothing mints no version, and recording after save so a concurrent append
+  loses a version rather than an answer. Integration-tested through `POST /api/v1/answers`.
+  §4.7 gained the provider table for `src/answer/llm.py` — OpenAI-compatible, Anthropic,
+  Ollama, `off` by default — with https-only remote endpoints, bounded evidence, tolerant
+  JSON parsing, and `provider:model` recorded on the answer.
 - **0.4.1** — Built the first half of §3.9 and the span gate of §4.7. `src/documents.py`
   now has the work document: append-only versions, a lost update refused by parent check,
   rollback as a new version, and the three registers enforced at the model (a fact needs a

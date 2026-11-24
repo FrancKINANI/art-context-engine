@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from src.answer.assemble import assemble
+from src.answer.llm import provider_from_settings, synthesizer
 from src.models import (
     Answer,
     ContextPack,
@@ -83,6 +84,7 @@ def answer_question(
     parent_id: str | None = None,
     question_type: QuestionType | None = None,
     candidates: list[WorkCandidate] | None = None,
+    synthesize=None,
 ) -> PipelineResult | Resolution:
     """Returns a `Resolution` when the work is ambiguous, otherwise a result.
 
@@ -123,7 +125,20 @@ def answer_question(
     except KeyError:
         return Resolution(candidates=[], query=question)
 
-    answer = assemble(work, interp, result.pack, result.sources, parent_id=parent_id)
+    if synthesize is None:
+        # "off" is the normal state: no key, no call, deterministic document.
+        # A misconfigured provider must not take the site down, so it degrades
+        # to the assembler rather than raising on every question.
+        try:
+            provider = provider_from_settings()
+        except Exception:
+            provider = None
+        synthesize = synthesizer(provider) if provider is not None else None
+
+    answer = assemble(
+        work, interp, result.pack, result.sources,
+        parent_id=parent_id, synthesize=synthesize,
+    )
     return PipelineResult(
         answer=answer,
         work=work,

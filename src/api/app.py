@@ -23,7 +23,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from src.api import security
 from src.api.routes import annotations, answers, billing, export, pages, works
@@ -54,10 +54,46 @@ app = FastAPI(
         "Every sentence is tied to a dated source; disagreements and gaps are "
         "part of the answer, not smoothed over."
     ),
-    docs_url="/api/docs" if not settings.is_production else None,
+    # The docs page is added by hand below: Swagger UI's default HTML points at
+    # a CDN, and the CSP allows scripts and styles from 'self' only, so the
+    # default page loaded blank. The assets are vendored under /static/swagger.
+    docs_url=None,
     redoc_url=None,
     openapi_url="/api/openapi.json" if not settings.is_production else None,
 )
+
+
+if not settings.is_production:
+    #: Swagger UI ships its HTML with an inline bootstrap script, which the CSP
+    #: refuses (and is right to refuse everywhere else). This page boots from a
+    #: vendored file instead. Swagger also positions elements with style
+    #: attributes, so this one route permits inline *styles* — never scripts.
+    _DOCS_CSP = security.SECURITY_HEADERS["Content-Security-Policy"].replace(
+        "style-src 'self';", "style-src 'self' 'unsafe-inline';"
+    )
+
+    _DOCS_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Subtext — API</title>
+<link rel="stylesheet" href="/static/swagger/swagger-ui.css">
+<link rel="icon" href="/static/og.png">
+<style>body { margin: 0; background: #f3eee1; }</style>
+</head>
+<body>
+<div id="swagger-ui"></div>
+<script src="/static/swagger/swagger-ui-bundle.js"></script>
+<script src="/static/swagger/swagger-ui-init.js"></script>
+</body>
+</html>"""
+
+    @app.get("/api/docs", include_in_schema=False)
+    def api_docs():
+        return HTMLResponse(
+            _DOCS_HTML, headers={"Content-Security-Policy": _DOCS_CSP}
+        )
 
 API = "/api/v1"
 
@@ -119,16 +155,24 @@ async def unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
 # STATIC (CSS/JS are files so the CSP can forbid inline code)
 # ═══════════════════════════════════════════════════════════════════════════
 
-FONTS = Path(__file__).resolve().parent / "static" / "fonts"
+STATIC = Path(__file__).resolve().parent / "static"
 
 #: An allowlist, not a directory server: no traversal, no listings. The names are
 #: literal, so `../` cannot resolve to anything and the OFL text is reachable
-#: for the licence notice the fonts require.
-_FONT_FILES = {
+#: for the licence notice the fonts require. `og.png` is the social card that
+#: `reader.shell` advertises in og:image — a crawler that cannot fetch it falls
+#: back to a bare link, so it is served from the same allowlist as the fonts.
+_STATIC_FILES = {
     "fonts/fraunces-latin.woff2": "font/woff2",
     "fonts/newsreader-latin.woff2": "font/woff2",
     "fonts/newsreader-italic-latin.woff2": "font/woff2",
     "fonts/OFL.txt": "text/plain; charset=utf-8",
+    "og.png": "image/png",
+    # Swagger UI is vendored, not pulled from a CDN: the CSP allows scripts and
+    # styles from 'self' only, so a docs page pointing at jsdelivr renders blank.
+    "swagger/swagger-ui-bundle.js": "text/javascript; charset=utf-8",
+    "swagger/swagger-ui-init.js": "text/javascript; charset=utf-8",
+    "swagger/swagger-ui.css": "text/css; charset=utf-8",
 }
 
 
@@ -150,12 +194,12 @@ def static_asset(name: str) -> Response:
             headers={"Cache-Control": "no-cache"},
         )
 
-    media_type = _FONT_FILES.get(name)
+    media_type = _STATIC_FILES.get(name)
     if media_type is None or ".." in name:
         return JSONResponse({"error": "not_found"}, status_code=404)
 
     try:
-        payload = (FONTS / name.removeprefix("fonts/")).read_bytes()
+        payload = (STATIC / name).read_bytes()
     except OSError:
         return JSONResponse({"error": "not_found"}, status_code=404)
     return Response(
@@ -183,12 +227,62 @@ def robots() -> Response:
     body = (
         "User-agent: *\n"
         "Allow: /\n"
+        # The card advertised in og:image lives under /static, so that one file
+        # has to stay fetchable or every shared link previews as bare text.
+        "Allow: /static/og.png\n"
         "Disallow: /account\n"
+        "Disallow: /billing\n"
         "Disallow: /api/\n"
         "Disallow: /static/\n"
         f"Sitemap: {_base()}/sitemap.xml\n"
     )
     return Response(body, media_type="text/plain; charset=utf-8")
+
+
+@app.get("/feed.xml", include_in_schema=False)
+def feed() -> Response:
+    """The documents, as RSS.
+
+    A research instrument that publishes documents should syndicate them. It
+    is also the only way to follow a work without an account, which is the
+    posture of the whole product: the documents are public, the account is not.
+    """
+    from xml.sax.saxutils import escape as xml_escape
+
+    from src.api import reader
+    from src.api.deps import store
+
+    base = _base()
+    items = []
+    for answer in store().recent(limit=40):
+        link = f"{base}/a/{answer.id}"
+        items.append(
+            "<item>"
+            f"<title>{xml_escape(answer.question)}</title>"
+            f"<link>{xml_escape(link)}</link>"
+            f'<guid isPermaLink="true">{xml_escape(link)}</guid>'
+            f"<pubDate>{answer.generated_at:%a, %d %b %Y %H:%M:%S +0000}</pubDate>"
+            f"<description>{xml_escape(answer.thesis[:400])}</description>"
+            "</item>"
+        )
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">'
+        "<channel>"
+        f"<title>{reader.BRAND}</title>"
+        f"<link>{xml_escape(base)}/</link>"
+        f"<description>{xml_escape(reader.TAGLINE)}</description>"
+        "<language>en</language>"
+        f'<atom:link href="{xml_escape(base)}/feed.xml" rel="self"'
+        ' type="application/rss+xml"/>'
+        + "".join(items)
+        + "</channel></rss>"
+    )
+    return Response(
+        body,
+        media_type="application/rss+xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=900"},
+    )
 
 
 @app.get("/sitemap.xml", include_in_schema=False)
@@ -202,13 +296,18 @@ def sitemap() -> Response:
 
     from src.api.deps import store
 
+    from datetime import datetime, timezone
+
     base = _base()
     rows = store().recent(limit=2000)
+    # A lastmod on a static page is the date its copy last changed; today is
+    # honest for a deploy, and a wrong old date would only slow re-crawls.
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     urls = [
-        f"<url><loc>{xml_escape(base + '/')}</loc><changefreq>daily</changefreq>"
-        "<priority>1.0</priority></url>",
-        f"<url><loc>{xml_escape(base + '/pricing')}</loc><changefreq>monthly</changefreq>"
-        "<priority>0.4</priority></url>",
+        f"<url><loc>{xml_escape(base + '/')}</loc><lastmod>{today}</lastmod>"
+        "<changefreq>daily</changefreq><priority>1.0</priority></url>",
+        f"<url><loc>{xml_escape(base + '/pricing')}</loc><lastmod>{today}</lastmod>"
+        "<changefreq>monthly</changefreq><priority>0.5</priority></url>",
     ]
     for answer in rows:
         urls.append(

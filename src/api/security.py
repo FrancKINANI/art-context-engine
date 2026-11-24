@@ -132,6 +132,9 @@ def rate_limited(request: Request) -> Response | None:
         # the one POST here that spends someone else's bandwidth, so it is
         # metered like a question rather than like a click.
         or path.endswith("/contribute")
+        # Re-checking a document re-reads every page it cites: the second POST
+        # on this site that spends somebody else's bandwidth.
+        or path.endswith("/verify")
         or path in ("/ask", "/api/v1/answers", "/api/v1/billing/checkout")
     ):
         allowed = _general.allow(f"{path}:{ip}")

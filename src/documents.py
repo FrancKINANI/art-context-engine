@@ -27,7 +27,16 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from src.models import Citation, Work, ulid
+from src.models import (
+    Answer,
+    Citation,
+    Claim,
+    ContextPack,
+    Source,
+    Sufficiency,
+    Work,
+    ulid,
+)
 
 
 class EditRefused(Exception):
@@ -124,3 +133,136 @@ class WorkDocument(BaseModel):
             ),
         })
         return self.add(restored)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# FROM AN ANSWER TO A VERSION (§3.9)
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _citations(claim: Claim, sources: dict[str, Source]) -> list[Citation]:
+    """The spans this claim can prove, as citations a later reader can check."""
+    out: list[Citation] = []
+    for span in claim.spans:
+        for source_id in claim.source_ids:
+            source = sources.get(source_id)
+            if source is None:
+                continue
+            if span.resolve(source.text or "") == span.text:
+                out.append(Citation(
+                    source_id=source_id,
+                    span_start=span.start,
+                    span_end=span.end,
+                    text=span.text,
+                ))
+                break
+    return out
+
+
+def version_from(
+    answer: Answer,
+    pack: ContextPack,
+    sources: dict[str, Source],
+    work: Work,
+    *,
+    author: str = "system",
+) -> DocumentVersion | None:
+    """What one answer adds to the work's document, or None if it adds nothing.
+
+    A refusal adds nothing: it is a statement about the corpus, not about the
+    work. So does an answer whose claims carry no resolvable span — a
+    `CITATION_ONLY` source may be named on the page, but the dossier is a place
+    for facts someone can open the book and check.
+
+    The split is the one §3.9 makes: an extracted `interpretation` is a reading,
+    attributed to the document that published it; every other claim is a fact.
+    Biography never becomes a reading, which is why this is a predicate test and
+    not a judgement call.
+    """
+    if answer.sufficiency is Sufficiency.INSUFFICIENT:
+        return None
+
+    from src.answer.claims import from_pack
+
+    cited = {claim_id for block in answer.blocks for claim_id in block.claim_ids}
+    dossier: list[DossierEntry] = []
+    readings: list[Reading] = []
+    used: list[Citation] = []
+
+    for predicate, group in from_pack(pack, sources).items():
+        for claim in group:
+            if cited and claim.id not in cited:
+                continue
+            citations = _citations(claim, sources)
+            if not citations:
+                continue
+            if predicate == "interpretation":
+                source = sources.get(claim.source_ids[0]) if claim.source_ids else None
+                readings.append(Reading(
+                    text=claim.text,
+                    author=source.author if source is not None else "unknown",
+                    citations=citations,
+                ))
+            else:
+                dossier.append(DossierEntry(
+                    predicate=predicate,
+                    text=claim.text,
+                    citations=citations,
+                ))
+            used.extend(citations)
+
+    if not dossier and not readings:
+        return None
+    return DocumentVersion(
+        work=work,
+        author=author,
+        summary=answer.question,
+        citations=list({(c.source_id, c.span_start, c.span_end): c for c in used}.values()),
+        dossier=dossier,
+        readings=readings,
+    )
+
+
+def _fingerprint(version: DocumentVersion) -> tuple:
+    """What a version says, ignoring who wrote it and when."""
+    return (
+        tuple(sorted((entry.predicate, entry.text) for entry in version.dossier)),
+        tuple(sorted((reading.text, reading.author) for reading in version.readings)),
+    )
+
+
+def record(document: WorkDocument, version: DocumentVersion | None) -> DocumentVersion | None:
+    """Append *version* to *document*, unless it says what the last one said.
+
+    Without this rule every reader who asks the same question mints a version
+    identical to the one before, and the history becomes a log of visits rather
+    than a record of changes. Returns the new version, or None when nothing was
+    added.
+    """
+    if version is None:
+        return None
+    head = document.current
+    if head is not None and _fingerprint(head) == _fingerprint(version):
+        return None
+    stamped = version.model_copy(update={
+        "parent_version_id": head.id if head is not None else None,
+    })
+    return document.add(stamped)
+
+
+def remember(store, *, work, answer, pack, sources, author: str = "system"):
+    """Record what an answer adds to its work's document, or return None.
+
+    Called after the answer is saved, never before: the page is the product and
+    the document is the accumulation. A concurrent request that appended first
+    wins and this one is a no-op, because a lost version is not a lost answer.
+    """
+    try:
+        document = store.document(work.id) or WorkDocument(work_id=work.id)
+        version = record(
+            document, version_from(answer, pack, sources, work, author=author)
+        )
+        if version is not None:
+            store.save_document(document)
+        return version
+    except EditRefused:
+        return None

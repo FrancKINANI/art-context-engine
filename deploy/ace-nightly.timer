@@ -1,0 +1,14 @@
+[Unit]
+Description=Subtext — nightly evidence pass
+
+[Timer]
+# After the day's reading, before the morning's. Three seventeen rather than
+# three: a fixed minute is when every cron on the machine fires.
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=15m
+# A night lost to a restart is caught up on the next boot, not skipped.
+Persistent=true
+Unit=ace-nightly.service
+
+[Install]
+WantedBy=timers.target

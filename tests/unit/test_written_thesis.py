@@ -41,6 +41,8 @@ def test_gated_prose_becomes_the_thesis_and_an_invented_sentence_does_not():
             Proposal(text="It was composed in Vienna.", claim_ids=(cited.id,)),
         ]
 
+    synthesize.model = "openai:test-model"   # type: ignore[attr-defined]
+
     answer = assemble(
         result.work, result.interpretation, result.pack, result.sources,
         synthesize=synthesize,
@@ -48,6 +50,8 @@ def test_gated_prose_becomes_the_thesis_and_an_invented_sentence_does_not():
 
     printed = " ".join(block.text for block in answer.blocks)
     assert sentence in answer.thesis
+    # §4.7: a document says which model wrote it, so it can be re-derived.
+    assert answer.model == "openai:test-model"
     assert "Vienna" not in printed
     known = {claim.id for claim in claims}
     for block in answer.blocks:

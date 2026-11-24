@@ -17,3 +17,6 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# Local secrets
+ap_key

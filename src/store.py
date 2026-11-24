@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.config import DATA_DIR
+from src.documents import DocumentVersion, EditRefused, WorkDocument
 from src.models import (
     Annotation,
     Answer,
@@ -96,6 +97,19 @@ CREATE TABLE IF NOT EXISTS annotations (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_answers_work ON answers(work_id);
+CREATE TABLE IF NOT EXISTS work_documents (
+    work_id TEXT PRIMARY KEY,
+    updated_at TEXT NOT NULL,
+    current_version_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS work_versions (
+    id TEXT PRIMARY KEY,
+    work_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    author TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_work_versions_work ON work_versions(work_id);
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
@@ -122,6 +136,16 @@ CREATE TABLE IF NOT EXISTS usage (
     period TEXT NOT NULL,
     answers INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, period)
+);
+CREATE TABLE IF NOT EXISTS ledgers (
+    answer_id TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS digests (
+    work_id TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL,
+    payload TEXT NOT NULL
 );
 """
 
@@ -205,6 +229,52 @@ class Store:
         ).fetchall()
         return {sid: Source.model_validate_json(payload) for sid, payload in rows}
 
+    # ── evidence ledger ──────────────────────────────────────────────────
+
+    def save_ledger(self, ledger) -> None:
+        """One row per document: the latest pass is the current truth.
+
+        A ledger is not history. `work_versions` keeps the history of what was
+        said; this keeps the answer to "is it still true?", and yesterday's
+        answer to that question has no readers.
+        """
+        checked_at = (ledger.checked_at or datetime.now(timezone.utc)).isoformat()
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO ledgers (answer_id, checked_at, payload)"
+                " VALUES (?,?,?)",
+                (ledger.answer_id, checked_at, ledger.model_dump_json()),
+            )
+            self._conn.commit()
+
+    def ledger(self, answer_id: str):
+        from src.evidence import Ledger
+
+        row = self._conn.execute(
+            "SELECT payload FROM ledgers WHERE answer_id=?", (answer_id,)
+        ).fetchone()
+        return Ledger.model_validate_json(row[0]) if row else None
+
+    # ── drift digest (one per work, latest pass) ─────────────────────────
+
+    def save_digest(self, digest) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO digests (work_id, checked_at, payload)"
+                " VALUES (?,?,?)",
+                (digest.work_id, digest.checked_at.isoformat(),
+                 digest.model_dump_json()),
+            )
+            self._conn.commit()
+
+    def digest(self, work_id: str):
+        from src.nightly import Digest
+
+        row = self._conn.execute(
+            "SELECT payload FROM digests WHERE work_id=?", (work_id,)
+        ).fetchone()
+        return Digest.model_validate_json(row[0]) if row else None
+
     def children(self, answer_id: str) -> list[Answer]:
         rows = self._conn.execute(
             "SELECT payload FROM answers WHERE parent_id=? ORDER BY created_at", (answer_id,)
@@ -237,6 +307,72 @@ class Store:
             "SELECT payload FROM works ORDER BY created_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [Work.model_validate_json(r[0]) for r in rows]
+
+    # ── work documents (§3.9) ─────────────────────────────────────────────
+
+    def save_document(self, document: WorkDocument) -> None:
+        """Append the versions that are new; refuse to rewrite one that exists.
+
+        The row is the record. `INSERT OR REPLACE` here would make an accidental
+        id collision silently rewrite history, so the insert is plain and a
+        reused id is compared: identical means the save is a no-op, different
+        means `EditRefused` and the transaction is rolled back.
+        """
+        with self._lock:
+            try:
+                for version in document.versions:
+                    if version.work.id != document.work_id:
+                        raise EditRefused(
+                            f"version {version.id} is about {version.work.id},"
+                            f" document is about {document.work_id}"
+                        )
+                    row = self._conn.execute(
+                        "SELECT payload FROM work_versions WHERE id=?", (version.id,)
+                    ).fetchone()
+                    if row is not None:
+                        if DocumentVersion.model_validate_json(row[0]) != version:
+                            raise EditRefused(
+                                f"version {version.id} already exists with other content"
+                            )
+                        continue
+                    self._conn.execute(
+                        "INSERT INTO work_versions (id, work_id, created_at, author, payload)"
+                        " VALUES (?,?,?,?,?)",
+                        (version.id, document.work_id, version.created_at.isoformat(),
+                         version.author, version.model_dump_json()),
+                    )
+                head = document.current
+                self._conn.execute(
+                    "INSERT INTO work_documents (work_id, updated_at, current_version_id)"
+                    " VALUES (?,?,?)"
+                    " ON CONFLICT(work_id) DO UPDATE SET"
+                    " updated_at=excluded.updated_at,"
+                    " current_version_id=excluded.current_version_id",
+                    (document.work_id, datetime.now().isoformat(timespec="seconds"),
+                     head.id if head is not None else ""),
+                )
+            except EditRefused:
+                self._conn.rollback()
+                raise
+            self._conn.commit()
+
+    def document(self, work_id: str) -> WorkDocument | None:
+        """Every version of one work's document, in the order it was written."""
+        rows = self._conn.execute(
+            "SELECT payload FROM work_versions WHERE work_id=? ORDER BY rowid", (work_id,)
+        ).fetchall()
+        if not rows:
+            return None
+        document = WorkDocument(work_id=work_id)
+        for (payload,) in rows:
+            document.add(DocumentVersion.model_validate_json(payload))
+        return document
+
+    def document_version(self, version_id: str) -> DocumentVersion | None:
+        row = self._conn.execute(
+            "SELECT payload FROM work_versions WHERE id=?", (version_id,)
+        ).fetchone()
+        return DocumentVersion.model_validate_json(row[0]) if row else None
 
     def recent(self, limit: int = 12) -> list[Answer]:
         """Newest documents across every work.

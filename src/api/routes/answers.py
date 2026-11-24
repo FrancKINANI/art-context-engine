@@ -16,6 +16,7 @@ from src.answer.render import public_deepening
 from src.api.deps import store
 from src.billing import entitlements
 from src.models import Answer, Feedback, FeedbackKind, QuestionType, WorkCandidate
+from src import documents
 from src.service import PipelineResult, answer_question, find_work
 from src.retrieval.entity_resolver import Resolution
 
@@ -93,6 +94,10 @@ def create_answer(request: AnswerRequest, http_request: Request) -> AnswerRespon
 
     assert isinstance(result, PipelineResult)
     store().save(result.answer, result.pack, result.sources)
+    documents.remember(
+        store(), work=result.work, answer=result.answer,
+        pack=result.pack, sources=result.sources,
+    )
     # Consumed only after the document exists: a crash mid-assembly must not
     # cost a reader an answer.
     entitlements.consume(user_id, store())

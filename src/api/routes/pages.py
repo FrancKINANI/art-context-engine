@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from src.answer.deepen import deepen as build_deepening
 from src.answer.render import public_deepening
-from src.api import reader, site
+from src.api import reader, registre, site
 from src.api.deps import store
 from src.billing import entitlements
 from src.contributions import clean_handle, verify
@@ -17,6 +17,7 @@ from src.models import (
     Feedback,
     FeedbackKind,
 )
+from src import documents
 from src.service import PipelineResult, answer_question
 from src.retrieval.entity_resolver import Resolution
 
@@ -29,7 +30,20 @@ def _recent(limit: int = 12):
 
 @router.get("/", response_class=HTMLResponse)
 def index() -> str:
-    return reader.index_page(_recent(), answered=store().answers_with_readings())
+    # The front page reports the record's two live numbers, taken from the same
+    # stored packs the register reads. Bounded on purpose: a front page that
+    # parsed every pack ever written would get slower as the record grew, which
+    # is the wrong shape for the one page that must always answer.
+    scope = store().recent(40)
+    contested, unrecorded = registre.totals(
+        [(answer, store().pack(answer.id)) for answer in scope]
+    )
+    return reader.index_page(
+        _recent(),
+        answered=store().answers_with_readings(),
+        register=(contested, unrecorded, len(scope)),
+        register_work=(scope[0].work_id if scope else None),
+    )
 
 
 @router.post("/ask")
@@ -47,10 +61,8 @@ def ask(
                 "You have used your free answers this month",
                 "Pro removes the monthly limit and keeps every citation, conflict "
                 "and gap exactly as they are. Cancel any time.",
-                cta="See plans",
-            ).replace(
-                '<p class="question">',
-                '<p class="question"><a href="/pricing">See plans</a> — ',
+                href="/pricing",
+                href_label="See plans",
             ),
             status_code=402,
         )
@@ -62,13 +74,17 @@ def ask(
                 reader.candidates_page(
                     question,
                     [],
-                )
-                .replace("<h2>Which work did you mean?</h2>", "<h2>We could not identify that work</h2>"),
+                    heading="We could not identify that work",
+                ),
                 status_code=200,
             )
         return HTMLResponse(reader.candidates_page(question, result.candidates))
 
     store().save(result.answer, result.pack, result.sources)
+    documents.remember(
+        store(), work=result.work, answer=result.answer,
+        pack=result.pack, sources=result.sources,
+    )
     entitlements.consume(user_id, store())
     return RedirectResponse(url=f"/a/{result.answer.id}", status_code=303)
 
@@ -81,6 +97,11 @@ def answer_page(answer_id: str, request: Request) -> str:
     if answer is None or pack is None:
         raise HTTPException(status_code=404, detail="answer not found")
     visitor = entitlements.identity(request, store())
+    # A document that has never been checked says so, rather than hiding the
+    # fact. Building the ledger is local work — no fetch until someone asks.
+    from src import evidence
+
+    ledger = store().ledger(answer_id) or evidence.build_ledger(answer, pack, sources)
     return reader.page(
         answer,
         pack,
@@ -94,7 +115,80 @@ def answer_page(answer_id: str, request: Request) -> str:
         handles=store().handles(
             [c.author for c in store().contributions_for(answer_id)]
         ),
+        ledger=ledger,
     )
+
+
+@router.get("/a/{answer_id}/c/{claim_id}", response_class=HTMLResponse)
+def claim_page(answer_id: str, claim_id: str) -> str:
+    """One sentence, and every source in its document that speaks to it."""
+    from src import evidence
+
+    answer = store().answer(answer_id)
+    pack = store().pack(answer_id)
+    if answer is None or pack is None:
+        raise HTTPException(status_code=404, detail="answer not found")
+    sources = store().sources(answer_id)
+    ledger = store().ledger(answer_id) or evidence.build_ledger(answer, pack, sources)
+    page = reader.claim_page(answer, pack, sources, claim_id, ledger=ledger)
+    if page is None:
+        raise HTTPException(status_code=404, detail="claim not found")
+    return page
+
+
+@router.get("/w/{work_id}", response_class=HTMLResponse)
+def work_page(work_id: str) -> str:
+    """One work: its documents, and what the last verification pass changed."""
+    from src.works import get_work
+
+    work = get_work(work_id)
+    if work is None:
+        raise HTTPException(status_code=404, detail="work not found")
+    answers = store().by_work(work_id, limit=40)
+    return reader.work_page(
+        work,
+        answers,
+        digest=store().digest(work_id),
+        ledgers={answer.id: store().ledger(answer.id) for answer in answers},
+    )
+
+
+@router.get("/w/{work_id}/registre", response_class=HTMLResponse)
+def register_page(work_id: str) -> str:
+    """The sheet behind the documents: held, contested, unrecorded.
+
+    Read-only and unauthenticated on purpose. The claim is that this record is
+    inspectable by anyone, so the page that shows it cannot sit behind a login.
+    """
+    from src.works import get_work
+
+    store_ = store()
+    work = get_work(work_id) or store_.work(work_id)
+    if work is None:
+        raise HTTPException(status_code=404, detail="work not found")
+    answers = store_.by_work(work_id, limit=40)
+    entries = [
+        (answer, store_.pack(answer.id), store_.sources(answer.id), store_.ledger(answer.id))
+        for answer in answers
+    ]
+    notes = sum(len(store_.contributions_for(answer.id)) for answer in answers)
+    return registre.registre_page(work, entries, notes=notes)
+
+
+@router.post("/a/{answer_id}/verify")
+def verify_evidence(answer_id: str) -> Response:
+    """Re-read every cited page and restate what the document can still stand on.
+
+    Public on purpose: an audit nobody can run is a claim, not a check. The pass
+    is bounded by `evidence.MAX_SOURCES` and a wall-clock budget, and it is a
+    POST because it does work rather than show a page.
+    """
+    from src import evidence
+
+    if store().answer(answer_id) is None:
+        raise HTTPException(status_code=404, detail="answer not found")
+    evidence.run(store(), answer_id)
+    return RedirectResponse(url=f"/a/{answer_id}#ledger", status_code=303)
 
 
 @router.post("/a/{answer_id}/contribute")
