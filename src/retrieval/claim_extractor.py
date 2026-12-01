@@ -277,6 +277,33 @@ RULES: list[Rule] = [
          re.compile(r"(?:published|released)\s+(?:in\s+)?(?P<a>\d{4})", re.I),
          _publication_year, confidence=CONFIDENCE_IMPLIED, label="published in"),
 
+    # ── a song's own facts ──────────────────────────────────────────────
+    # A track article says who wrote it and what kind of song it is in its
+    # first two sentences. Without these rules a five-kilobyte Wikipedia page
+    # yielded zero claims, and every non-seeded song became a refusal — which
+    # reads as "the research is broken" to anyone who tries one.
+    Rule("author",
+         re.compile(r"\b(?:was|is|were)\s+(?:written|composed)\s+by\s+(?P<who>[A-Z][^.;]{2,160})"),
+         _text_value("who"), value_group="who", label="written by",
+         types=("MUSIC", "POETRY", "LITERATURE")),
+    Rule("genre",
+         re.compile(r"\bis\s+an?\s+(?P<g>[a-z][a-z\-/ ]{2,30}?)\s+song\b", re.I),
+         _text_value("g"), value_group="g", label="is a ... song",
+         types=("MUSIC",)),
+    Rule("subject_matter",
+         re.compile(r"\b(?:lyrics|song|track)\s+(?:describe|describes|detail|details|"
+                    r"discuss|discusses|recount|recounts|tell|tells|deal|deals)\s+"
+                    r"(?P<what>[^.]{10,160})", re.I),
+         _text_value("what"), value_group="what", label="lyrics describe",
+         confidence=0.85, types=("MUSIC", "POETRY")),
+    Rule("stylistic_elements",
+         # "uses a sample of a remixed version" must quote "a remixed version",
+         # not "of a remixed version": the value is dropped into a sentence and
+         # the preposition is the sentence's, not the value's.
+         re.compile(r"\bsamples?\s+(?:of\s+)?(?P<what>[^.;]{3,120})", re.I),
+         _text_value("what"), value_group="what", label="samples",
+         confidence=0.85, types=("MUSIC",)),
+
     # ── premiere ────────────────────────────────────────────────────────
     Rule("premiere_date",
          re.compile(r"first (?:performed|performance|heard)\b[^.]{0,80}?\b(?P<a>\d{4})", re.I),
@@ -625,13 +652,47 @@ def _extract_prose(source: Source, work: Work) -> list[ExtractedClaim]:
     return out
 
 
+#: Properties whose value is a name, not a date. Wikidata and MusicBrainz both
+#: state authors structurally, and reading a person as a temporal value was the
+#: kind of silent mistyping that makes a conflict detector lie.
+_TEXT_PROPERTIES = {"P50": "author", "P86": "composer"}
+
+#: A full ISO date is more precise than `parse_human` keeps, and MusicBrainz
+#: states release days. Losing the day would print "2011" for a track released
+#: on 2011-11-15 and call it precision the source did not have.
+_ISO_DAY = re.compile(r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})$")
+
+
+def _stated_temporal(value_text: str, time_raw: str | None, precision: str | None) -> Temporal:
+    match = _ISO_DAY.match((value_text or "").strip())
+    if match:
+        import calendar
+
+        from src.temporal import day
+
+        year, month_no, day_no = (
+            int(match.group("y")), int(match.group("m")), int(match.group("d"))
+        )
+        # Printed as a date a reader reads, not as a database key: "14 November
+        # 2011" also lets the sentence builder choose "on" over "in".
+        display = f"{day_no} {calendar.month_name[month_no]} {year}"
+        return day(year, month_no, day_no, display=display)
+    temporal = parse_human(value_text or "")
+    if temporal.earliest is None and time_raw:
+        from src.temporal import parse_wikidata_time
+
+        temporal = parse_wikidata_time(time_raw, precision)
+    return temporal
+
+
 def _extract_structured(source: Source, work: Work) -> list[ExtractedClaim]:
-    """Wikidata statements: the serialized line is the span."""
+    """Catalogue statements: the serialized line is the span."""
     out: list[ExtractedClaim] = []
     property_map = {
         "P571": "composition_date",
         "P577": "publication_date",
         "P1191": "premiere_date",
+        **_TEXT_PROPERTIES,
     }
     for statement in source.metadata.get("statements", []):
         predicate = property_map.get(statement.get("property", ""))
@@ -641,11 +702,25 @@ def _extract_structured(source: Source, work: Work) -> list[ExtractedClaim]:
         start = source.text.find(line)
         if start < 0:
             continue
-        temporal = parse_human(statement.get("value_text", ""))
-        if temporal.earliest is None and statement.get("time_raw"):
-            from src.temporal import parse_wikidata_time
+        value_text = statement.get("value_text", "")
+        if statement.get("property") in _TEXT_PROPERTIES:
+            if not value_text:
+                continue
+            out.append(ExtractedClaim(
+                work_id=work.id,
+                source_id=source.id,
+                span=Span(start=start, end=start + len(line), text=line),
+                subject=_subject(work, ""),
+                predicate=predicate,
+                value={"text": value_text},
+                value_text=value_text,
+                qualifiers={"dataset": source.subtype, "property": statement.get("property", "")},
+                extractor_confidence=0.9,
+                extractor="catalogue-v1",
+            ))
+            continue
 
-            temporal = parse_wikidata_time(statement["time_raw"], statement.get("precision"))
+        temporal = _stated_temporal(value_text, statement.get("time_raw"), statement.get("precision"))
         out.append(ExtractedClaim(
             work_id=work.id,
             source_id=source.id,
@@ -653,11 +728,11 @@ def _extract_structured(source: Source, work: Work) -> list[ExtractedClaim]:
             subject=_subject(work, ""),
             predicate=predicate,
             value=_as_temporal_value(temporal),
-            value_text=statement.get("value_text", ""),
+            value_text=value_text,
             about=temporal,
-            qualifiers={"dataset": "wikidata", "property": statement.get("property", "")},
+            qualifiers={"dataset": source.subtype, "property": statement.get("property", "")},
             extractor_confidence=0.9,
-            extractor="wikidata-v1",
+            extractor="catalogue-v1",
         ))
     return out
 

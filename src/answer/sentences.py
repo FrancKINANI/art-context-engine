@@ -16,8 +16,12 @@ import re
 
 from src.models import ExtractedClaim
 
-#: "December 7, 2018" takes "on"; "1859" and "spring 1859" take "in".
-_DAY_FIRST = re.compile(r"\b\d{1,2},?\s+\d{4}\s*$")
+#: "December 7, 2018" and "7 December 2018" take "on"; "1859" and "spring
+#: 1859" take "in". A catalogue states the second form, and "published in 15
+#: November 2011" was the first sentence the new MusicBrainz adapter printed.
+_DAY_FIRST = re.compile(
+    r"\b\d{1,2},?\s+\d{4}\s*$|\b\d{1,2}\s+[A-Z][a-z]+\s+\d{4}\s*$",
+)
 
 
 def _on_or_in(value: dict, value_text: str) -> str:

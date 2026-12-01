@@ -98,6 +98,9 @@ def gather(
             if not _has_rights(source):
                 errors.append(f"{adapter.name}: source {source.id} had no rights determination")
                 continue
+            if _is_disambiguation(source):
+                errors.append(f"{adapter.name}: dropped {source.id}; a disambiguation page")
+                continue
             if open_work and not _mentions(source, work):
                 errors.append(
                     f"{adapter.name}: dropped {source.id}; never names the work or its maker"
@@ -168,24 +171,44 @@ def _retrieval_query(work: Work) -> str:
 
 
 def _mentions(source: Source, work: Work) -> bool:
-    """Does the source ever say the work's name, or its maker's?
+    """Does the source itself name the work, rather than a word from its name?
 
     A work resolved by search has no identifier to pin its evidence, so a source
-    that never names it is a search accident — the Wikipedia page for the city
-    slang, not the song. Cheap, and it only ever drops evidence that could not
-    have supported a claim about this work anyway.
+    that never names it is a search accident. The first version of this gate
+    accepted any shared token of three letters or more, which let two papers
+    through: a *British Medical Journal* piece on the film *Vera Drake* (the
+    token "Drake") and a 1965 article on Daniel Drake's aetiological views.
+    Both were counted as documents about the song, and both quote nothing about
+    it.
+
+    So the test is the title as a phrase, and for a title too short or too
+    generic to be an identity, the maker must be named beside it. Catalogue
+    sources (Wikidata, MusicBrainz) are exempt: their deserialised text begins
+    with the work's own name by construction.
     """
     from src.retrieval.entity_resolver import normalize
 
-    haystack = normalize(f"{source.title} {source.text[:4000]}")
-    names = [work.title] + [c.name for c in work.creators]
-    tokens = {
-        token
-        for name in names
-        for token in normalize(name).split()
-        if len(token) > 2
-    }
-    return any(token in haystack for token in tokens)
+    if source.subtype == "structured_data":
+        return True
+
+    haystack = normalize(f"{source.title} {source.text[:6000]}")
+    title = normalize(work.title)
+    if len(title) >= 6 and title in haystack:
+        return True
+    makers = [normalize(c.name) for c in work.creators if c.name]
+    return any(name and name in haystack for name in makers) and title in haystack
+
+
+def _is_disambiguation(source: Source) -> bool:
+    """A "may refer to" page shares the title and says nothing about the work.
+
+    "Over My Dead Body" is a song, a painting and a podcast, and Wikipedia's
+    disambiguation page carries the exact title, so the mention gate lets it
+    through. Counting it as an independent source would let the third citation
+    of a song be a list of other things with the same name.
+    """
+    head = " ".join((source.text or "")[:400].split()).casefold()
+    return " may refer to" in head
 
 
 def _has_rights(source: Source) -> bool:

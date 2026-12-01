@@ -11,6 +11,7 @@ from src.models import WorkType
 from src.retrieval.adapters.base import SourceAdapter
 from src.retrieval.adapters.genius import GeniusAdapter
 from src.retrieval.adapters.imslp import IMSLPAdapter
+from src.retrieval.adapters.musicbrainz import MusicBrainzAdapter
 from src.retrieval.adapters.openalex import OpenAlexAdapter
 from src.retrieval.adapters.poetry_foundation import PoetryFoundationAdapter
 from src.retrieval.adapters.semantic_scholar import SemanticScholarAdapter
@@ -20,7 +21,7 @@ from src.retrieval.adapters.wikipedia import WikipediaAdapter
 from src.retrieval.http import Backend
 
 MUSIC_ADAPTERS = [
-    WikipediaAdapter, WikidataAdapter, OpenAlexAdapter,
+    WikipediaAdapter, WikidataAdapter, MusicBrainzAdapter, OpenAlexAdapter,
     IMSLPAdapter, GeniusAdapter, SemanticScholarAdapter,
 ]
 POETRY_ADAPTERS = [

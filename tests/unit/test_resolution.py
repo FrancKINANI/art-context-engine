@@ -197,6 +197,20 @@ def test_an_article_is_not_part_of_a_title():
     assert not ow._says_only_title("", "Mona Lisa")
 
 
+def test_a_catalogue_qualifier_does_not_make_a_title_a_different_title():
+    """"(Danse)" is an edition, not a second work.
+
+    A track called "Les demoiselles d'Avignon (Danse)" looked like more than a
+    bare title, so it kept its full score while Picasso's painting was demoted
+    for being one — and the song won a query that named the painting.
+    """
+    assert ow._says_only_title("les demoiselles d'avignon",
+                               "Les demoiselles d'Avignon (Danse)")
+    assert ow._says_only_title("le sacre du printemps",
+                               "Le Sacre du printemps [Triptyk; 1]")
+    assert not ow._says_only_title("Mona Lisa Louvre", "Mona Lisa (song)")
+
+
 def test_notoriety_is_measured_in_languages():
     assert ow._prominence(0) == 0.0
     assert ow._prominence(1) < ow._prominence(10) < ow._prominence(60) < ow._prominence(250)

@@ -129,6 +129,24 @@ def _content_words(text: str) -> list[str]:
     return [w for w in normalize(text).split() if w not in _SMALL_WORDS]
 
 
+#: A trailing qualifier on a catalogue title: "Les demoiselles d'Avignon
+#: (Danse)", "Le Sacre du printemps [Triptyk; 1]". It names the edition, the
+#: recording or the part, never a different work — and it is what let a track of
+#: Thierry Fervant's outrank Picasso's painting for "les demoiselles d'avignon",
+#: because the qualifier made the track *not* look like a bare title while the
+#: painting did.
+_QUALIFIER = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
+
+
+def _unqualified(title: str) -> str:
+    """The title without its trailing edition/version qualifiers."""
+    previous, stripped = None, (title or "").strip()
+    while previous != stripped:
+        previous = stripped
+        stripped = _QUALIFIER.sub("", stripped).strip()
+    return stripped or (title or "").strip()
+
+
 def _says_only_title(query: str, title: str) -> bool:
     """Does the query say nothing more than this title?
 
@@ -137,6 +155,10 @@ def _says_only_title(query: str, title: str) -> bool:
     token comparison sees no overlap at all. Comparing the words with the spaces
     removed is what turns that from a miss into a match.
 
+    A trailing qualifier is not part of the title: "Les demoiselles d'Avignon
+    (Danse)" is a recording of the painting's name, so a reader who typed the
+    name says no more than the title here too — and the cap applies to it.
+
     "Mona Lisa Louvre" says more than the title, and a reader who typed that is
     not asking which work they mean.
     """
@@ -144,7 +166,12 @@ def _says_only_title(query: str, title: str) -> bool:
     t = _content_words(title)
     if not q or not t:
         return False
-    return q == t or "".join(q) == "".join(t)
+    if q == t or "".join(q) == "".join(t):
+        return True
+    bare = _content_words(_unqualified(title))
+    if bare and bare != t:
+        return q == bare or "".join(q) == "".join(bare)
+    return False
 
 
 def _prominence(sitelinks: int) -> float:
@@ -479,6 +506,24 @@ def _wikidata(query: str, backend: Backend, limit: int, context: str = "") -> li
             )
         else:
             label = entity_label
+        # The same item is named differently in each language, and the search
+        # row we happened to see first may be the English one. Stravinsky's
+        # ballet is "The Rite of Spring" in English and "Le Sacre du printemps"
+        # in French: scored on the English label, a French query shared not one
+        # token with it and the ballet was dropped, leaving a 1940 short film of
+        # the same name as the answer to "le sacre du printemps". A name the
+        # reader's own words match is the name to use.
+        for option in (
+            label,
+            (labels.get("fr") or {}).get("value") or "",
+            (labels.get("en") or {}).get("value") or "",
+            (labels.get("mul") or {}).get("value") or "",
+            match_text,
+            row_label,
+        ):
+            if option and _says_only_title(query, option):
+                label = option
+                break
         description = (descriptions.get("en") or descriptions.get("fr") or {}).get("value") or row.get("description") or ""
 
         classes = {

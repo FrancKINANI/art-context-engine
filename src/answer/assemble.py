@@ -71,6 +71,33 @@ def _has_readable_reading(pack: ContextPack, sources: dict[str, Source]) -> bool
     return False
 
 
+#: Facts a catalogue can state that make a short record worth printing. A
+#: release date or a writer credit is checkable; an adjective is not.
+_CATALOGUE_FACTS = {
+    "publication_date", "composition_date", "recording_date", "premiere_date",
+    "author", "composer",
+}
+
+
+def _catalogue_record(pack: ContextPack, sources: dict[str, Source]) -> bool:
+    """Is there a dated fact from a catalogue, and a document that names it?
+
+    Both halves are required. A catalogue row alone is a database entry, not a
+    document about a work; an article alone may say nothing that can be dated.
+    Together they are what a song usually has, and it is enough for a record
+    that says what is known and what is missing.
+    """
+    for claim in pack.claims:
+        if claim.predicate not in _CATALOGUE_FACTS:
+            continue
+        source = sources.get(claim.source_id)
+        if source is None:
+            continue
+        if (source.subtype or "").lower() == "structured_data" and claim.value_text:
+            return True
+    return False
+
+
 def assess_sufficiency(pack: ContextPack, sources: dict[str, Source]) -> tuple[Sufficiency, str]:
     independent = independent_source_count(pack)
     if independent < MIN_INDEPENDENT_SOURCES:
@@ -87,6 +114,20 @@ def assess_sufficiency(pack: ContextPack, sources: dict[str, Source]) -> tuple[S
                 "No argument about this work could be read. This records what "
                 "published reference works say about it.",
             )
+        if independent >= 1 and _catalogue_record(pack, sources):
+            # A track with a release date, a writer credit and an encyclopedia
+            # article is not an explanation and does not pretend to be one. But
+            # refusing it was the failure the reader actually complained about:
+            # a document that says "released 15 November 2011, written by four
+            # people, and nobody recorded the composition date" is a record, and
+            # the product promised records as well as arguments.
+            return (
+                Sufficiency.DOCUMENTED,
+                "No argument about this work could be read. This records the "
+                "dated facts a catalogue and a reference work state, with the "
+                "gaps they leave.",
+            )
+
         found = (
             "No independent source was found"
             if independent == 0
@@ -174,12 +215,20 @@ def assemble(
         )
     if sufficiency is Sufficiency.DOCUMENTED:
         # The sentence is real and sourced; what is missing is anyone arguing
-        # with it. Say both, in that order, so the reading is not read as ours.
+        # with it. Say both, in that order, so the reading is not read as ours —
+        # and do not call a release date a "reading", which is what the fixed
+        # wording did the first time a catalogue fact took the thesis slot.
+        from_reading = not aspect_claims and bool(readings)
+        kind = (
+            "a reading, recorded rather than settled: no argument for or "
+            "against it was read"
+            if from_reading
+            else "a catalogued fact, recorded rather than interpreted"
+        )
         thesis_text = (
             _identity_sentence(work)
             + " What is on record: " + _sentence(thesis_claim)
-            + " That is a published reading, recorded rather than settled: no"
-              " argument for or against it was read."
+            + f" That is {kind}."
         )
     else:
         thesis_text = _identity_sentence(work) + " " + _sentence(thesis_claim)
