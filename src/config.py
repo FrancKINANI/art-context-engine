@@ -58,6 +58,26 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+def load_env_file() -> None:
+    """Read `.env` for the processes that serve or compute.
+
+    The file is a deployment configuration — real hosts, live Stripe keys,
+    production quotas — so it is deliberately **not** loaded under pytest: a
+    suite that inherits a developer's `.env` stops measuring the code and
+    starts measuring their shell. Tests pin what they need instead (conftest).
+
+    The real environment wins (`override=False`): a key exported for one
+    command must not be replaced by a stale file.
+    """
+    import sys
+
+    if "pytest" in sys.modules:
+        return
+    from dotenv import load_dotenv
+
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
+
+
 @dataclass
 class Settings:
     env: str = field(default_factory=lambda: os.environ.get("ACE_ENV", "development"))
@@ -132,6 +152,7 @@ class Settings:
         return bool(self.smtp_host)
 
 
+load_env_file()
 settings = Settings()
 
 

@@ -24,8 +24,9 @@ cannot check:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from src.answer.writer import MAX_SENTENCES, MAX_SENTENCE_CHARS, Proposal, Synthesizer
@@ -112,7 +113,9 @@ class Provider:
     name: str
     model: str
     base_url: str
-    api_key: str | None = None
+    # repr=False: a provider is printed by tracebacks and by any debug log that
+    # names the object, and a key that leaks there is a key that is spent.
+    api_key: str | None = field(default=None, repr=False)
     timeout: float = 20.0
 
     def complete(self, system: str, user: str, *, client=None) -> str:
@@ -281,21 +284,68 @@ def synthesizer(provider: Provider, *, client=None) -> Synthesizer:
     return synthesize
 
 
+def _names(raw: str) -> list[str]:
+    """`ACE_LLM_PROVIDER` may name a chain: `nvidia,ollama`."""
+    return [part for part in re.split(r"[,\s]+", (raw or "").strip().lower()) if part]
+
+
+def _canonical(name: str) -> str:
+    return _ALIASES.get(name, name)
+
+
 def provider_from_settings() -> Provider | None:
-    """The configured provider, or None. None is the normal state of a dev box."""
-    name = (settings.llm_provider or "off").strip().lower()
-    if name in ("off", "none", ""):
-        return None
-    name = _ALIASES.get(name, name)
-    if name not in _DEFAULT_MODEL:
-        raise FetchError(f"unknown LLM provider: {name}")
-    api_key = settings.llm_api_key
-    if name != "ollama" and not api_key:
-        return None
-    return Provider(
-        name=name,
-        model=settings.llm_model or _DEFAULT_MODEL[name],
-        base_url=settings.llm_base_url or _DEFAULT_BASE[name],
-        api_key=api_key,
-        timeout=settings.llm_timeout,
-    )
+    """The first provider in the chain that can actually answer, or None.
+
+    The value may be a chain — `nvidia,ollama` — so each environment (Railway
+    production, staging, a dev box) states what it prefers and what it will
+    settle for, without needing different code. A provider named without a key
+    is skipped; a provider named but unknown raises, because a typo must not
+    look like a deliberate choice to write deterministically.
+
+    None is not a failure: it means the deterministic assembler writes the
+    document, which is a complete document (§3.7).
+    """
+    for position, raw in enumerate(_names(settings.llm_provider)):
+        name = _canonical(raw)
+        if name in ("off", "none"):
+            return None
+        if name not in _DEFAULT_MODEL:
+            raise FetchError(f"unknown LLM provider: {name}")
+        if name != "ollama" and not settings.llm_api_key:
+            continue
+        # `ACE_LLM_MODEL` and `ACE_LLM_BASE_URL` describe the provider named
+        # first; a fallback keeps its own catalogue default, because a NIM model
+        # id is not a model Ollama has, and a NIM base URL is not where Ollama
+        # listens.
+        primary = position == 0
+        return Provider(
+            name=name,
+            model=(settings.llm_model if primary else "") or _DEFAULT_MODEL[name],
+            base_url=(settings.llm_base_url if primary else "") or _DEFAULT_BASE[name],
+            api_key=settings.llm_api_key,
+            timeout=settings.llm_timeout,
+        )
+    return None
+
+
+def llm_status() -> str:
+    """One line for the boot log: which writer this environment will use.
+
+    Written for the deploy, not for the developer. "No key in this environment"
+    is otherwise invisible — the site keeps working, so nobody notices the model
+    was never called — and the line never carries the key, only whether one
+    resolved.
+    """
+    names = [_canonical(part) for part in _names(settings.llm_provider)]
+    if not names or names[0] in ("off", "none"):
+        return "llm: off — deterministic writer"
+    try:
+        provider = provider_from_settings()
+    except FetchError as exc:
+        return f"llm: {exc} — deterministic writer"
+    if provider is None:
+        return (
+            f"llm: {' -> '.join(names)} requested, no key for any of them "
+            "— deterministic writer (set ACE_LLM_API_KEY)"
+        )
+    return f"llm: {provider.name}:{provider.model} at {provider.base_url}"

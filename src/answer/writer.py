@@ -11,8 +11,8 @@ because a fluent model lies in a specific way:
 * **the span must still resolve** — evidence we can no longer point at is not
   evidence;
 * **numbers are copied, never composed** — every digit in the sentence must
-  appear in a cited span (or in the work's catalogue record: title, maker,
-  date);
+  appear in a cited claim or span (or in the work's catalogue record: title,
+  maker, date);
 * **quotations are copied, never rewritten** — a marked quotation must be a
   substring of a cited span, punctuation and language included.
 
@@ -73,6 +73,13 @@ _STOPWORDS = {
     "dans", "de", "des", "du", "elle", "en", "est", "et", "il", "la", "le",
     "les", "ne", "par", "pas", "pour", "que", "qui", "sa", "se", "ses", "son",
     "sur", "un", "une",
+    # Attribution framing. "One source records 5, another 6" is the sentence the
+    # doctrine asks for; the words that make it a comparison — not the facts
+    # inside it — must not count against its coverage.
+    "according", "agree", "agrees", "also", "another", "both", "disagree",
+    "disagrees", "dispute", "disputed", "disputes", "one", "other", "others",
+    "record", "records", "report", "reports", "say", "says", "some", "source",
+    "sources", "state", "states", "while",
 }
 
 #: A sentence must share at least a third of its content words with the span it
@@ -161,12 +168,20 @@ def gate(
 
         if not reason:
             span_text = " ".join(span.text for claim in cited for span in claim.spans)
-            haystack = _norm(f"{span_text} {known}")
+            # Numbers are checked against the claims as well as the spans, and
+            # that is not a relaxation. The model is never shown a span: the
+            # prompt carries claim text only (`build_prompt`), so a claim that
+            # normalises "two movements" to "2 movements" would otherwise make
+            # every sentence echoing it unsayable. The claim is already tied to
+            # its span by `verify_claim` above, so a number in it is attested;
+            # a number in neither is still invented and still dropped.
+            claim_text = " ".join(claim.text for claim in cited)
+            haystack = _norm(f"{span_text} {claim_text} {known}")
             if not _numbers_are_copied(text, haystack):
                 reason = "states a number no cited span contains"
             elif not _quotations_are_copied(text, span_text):
                 reason = "quotes text no cited span contains"
-            elif not _draws_on_span(text, f"{span_text} {known}"):
+            elif not _draws_on_span(text, f"{span_text} {claim_text} {known}"):
                 reason = "does not draw on the span it cites"
 
         if reason:

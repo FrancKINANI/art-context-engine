@@ -25,11 +25,17 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
+from src.answer.llm import llm_status
 from src.api import security
 from src.api.routes import annotations, answers, billing, export, pages, works
 from src.config import production_problems, settings
 
 logger = logging.getLogger("ace")
+if not logging.getLogger().handlers:
+    # uvicorn configures its own loggers and leaves the root bare, so an
+    # application warning — a webhook we refused, a model we could not reach —
+    # would otherwise be dropped. Railway reads stdout; this is where it lands.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
 
 def _validate_configuration() -> None:
@@ -44,6 +50,8 @@ def _validate_configuration() -> None:
 
 
 _validate_configuration()
+# Which writer this environment will use, once, where the deploy can see it.
+logger.info(llm_status())
 
 app = FastAPI(
     title="Subtext",

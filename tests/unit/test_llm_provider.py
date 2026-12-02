@@ -16,8 +16,11 @@ import httpx
 import pytest
 
 from src.answer.llm import (
+    _DEFAULT_BASE,
+    _DEFAULT_MODEL,
     Provider,
     build_prompt,
+    llm_status,
     proposals_from_json,
     provider_from_settings,
     synthesizer,
@@ -272,3 +275,60 @@ def test_the_adapter_output_still_passes_the_span_gate():
     )
     assert [p.text for p in kept] == ["It sets Verlaine."]
     assert dropped and "number" in dropped[0].reason
+
+
+def test_a_chain_falls_through_to_the_provider_that_has_a_key(monkeypatch):
+    """Production may name a hosted model first and a local one second."""
+    monkeypatch.setattr(settings, "llm_provider", "nvidia, ollama")
+    monkeypatch.setattr(settings, "llm_api_key", None)
+    provider = provider_from_settings()
+    assert provider is not None and provider.name == "ollama"
+
+
+def test_a_fallback_keeps_its_own_defaults(monkeypatch):
+    """A NIM model id is not a model Ollama has, nor its base URL its address."""
+    monkeypatch.setattr(settings, "llm_provider", "nvidia,ollama")
+    monkeypatch.setattr(settings, "llm_api_key", None)
+    monkeypatch.setattr(settings, "llm_model", "minimaxai/minimax-m3.1-flash")
+    monkeypatch.setattr(settings, "llm_base_url", "https://integrate.api.nvidia.com/v1")
+    provider = provider_from_settings()
+    assert provider is not None
+    assert provider.model == _DEFAULT_MODEL["ollama"]
+    assert provider.base_url == _DEFAULT_BASE["ollama"]
+
+
+def test_a_typo_in_the_chain_is_an_error_not_a_quiet_fallback(monkeypatch):
+    """Falling back to deterministic writing would hide the misspelling."""
+    monkeypatch.setattr(settings, "llm_provider", "nvidia,nvidai")
+    monkeypatch.setattr(settings, "llm_api_key", None)
+    with pytest.raises(FetchError):
+        provider_from_settings()
+
+
+def test_off_anywhere_in_the_chain_means_no_model(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "off")
+    assert provider_from_settings() is None
+
+
+@pytest.mark.parametrize(
+    "value, secret, expected",
+    [
+        ("off", None, "deterministic writer"),
+        ("nvidia", "sk-test", "nvidia:minimaxai/minimax-m3.1-flash"),
+        ("nvidia", None, "no key for any of them"),
+        ("nvidia,ollama", None, "ollama:llama3.1"),
+        # Only the first provider that can answer is resolved, so the typo is
+        # reached only when nothing earlier in the chain has a key.
+        ("nvidia,nvidai", None, "unknown LLM provider"),
+    ],
+)
+def test_the_boot_line_says_which_writer_this_environment_uses(
+    monkeypatch, value, secret, expected
+):
+    monkeypatch.setattr(settings, "llm_provider", value)
+    monkeypatch.setattr(settings, "llm_api_key", secret)
+    monkeypatch.setattr(settings, "llm_model", "")
+    line = llm_status()
+    assert expected in line
+    assert "sk-test" not in line
+    assert "llm:" in line

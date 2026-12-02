@@ -52,6 +52,41 @@ URL is `https://integrate.api.nvidia.com/v1` and the catalogue is per account �
 `curl -H "authorization: Bearer $KEY" https://integrate.api.nvidia.com/v1/models`
 lists the model ids your key may call.
 
+### The model, per environment
+
+`ACE_LLM_PROVIDER` accepts a chain, so each environment names its own: on
+Railway that is one variable per environment (`production`, `staging`), set on
+the service. Railway injects them at boot; `.env` is gitignored and only fills
+variables the environment does not already define, so a local file can never
+shadow a deployed one.
+
+| Environment | `ACE_LLM_PROVIDER` | What it gets |
+|---|---|---|
+| production | `nvidia, ollama` | the hosted model while its key exists, the local one otherwise |
+| staging | `nvidia` | the deterministic writer whenever staging holds no key — which is what staging is for |
+| a laptop | `off` | no call, no spend |
+
+Fallback rules, in order:
+
+1. Names are tried left to right; `nim` and `nvidia-nim` are aliases for `nvidia`.
+2. A provider with no `ACE_LLM_API_KEY` is skipped — `ollama` is exempt, it needs none.
+3. `off` anywhere in the chain ends it: no model, deterministic document.
+4. An unknown name raises instead of falling back, so a typo cannot disguise itself as a choice.
+5. If nothing in the chain can answer, the deterministic assembler writes. The site is unchanged; only the thesis is ours instead of a model's.
+
+Every boot prints one line saying which of those happened, and never the key:
+
+```
+INFO ace llm: nvidia:minimaxai/minimax-m3.1-flash at https://integrate.api.nvidia.com/v1
+INFO ace llm: nvidia requested, no key for any of them — deterministic writer (set ACE_LLM_API_KEY)
+```
+
+On Railway that line is in the deploy log, so a missing key is visible in
+seconds rather than as prose that reads a little flatter. `ACE_LLM_MODEL`,
+`ACE_LLM_BASE_URL` and `ACE_LLM_TIMEOUT` are per environment for the same
+reason. The startup command and health check live in `railway.json`;
+`ACE_LLM_API_KEY` belongs in the Variables tab, never in the repo.
+
 ### Try it
 
 ```bash

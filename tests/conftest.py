@@ -23,6 +23,10 @@ import src.store as store_module
 def fixture_mode(monkeypatch):
     monkeypatch.setattr(settings, "mode", "fixture")
     monkeypatch.setattr(settings, "require_email_verification", True)
+    # A developer's `.env` may point the writer at a paid endpoint. A test that
+    # spends a key is a test that cannot run offline, and the gate must be
+    # judged on proposals the test wrote, not on a model's mood.
+    monkeypatch.setattr(settings, "llm_provider", "off")
     monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
     monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
     monkeypatch.delenv("STRIPE_PRICE_PRO", raising=False)

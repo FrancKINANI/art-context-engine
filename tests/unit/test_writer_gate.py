@@ -31,7 +31,7 @@ SECOND = (
 TEXT = f"{FIRST} {SECOND}"
 
 
-def _source(source_id: str = "wiki") -> Source:
+def _source(source_id: str = "wiki", text: str = TEXT) -> Source:
     return Source(
         id=source_id,
         work_id="w",
@@ -40,7 +40,7 @@ def _source(source_id: str = "wiki") -> Source:
         title="Clair de lune",
         author="Wikipedia contributors",
         date_document=day(2024, 1, 1, display="2024-01-01"),
-        text=TEXT,
+        text=text,
         rights=RightsInfo.cc_by_sa(),
         authority=AuthorityTier.REFERENCE,
     )
@@ -101,6 +101,34 @@ def test_a_sentence_inventing_a_year_is_dropped():
         [claim], {"wiki": _source()},
     )
     assert kept
+
+
+def test_a_number_the_claim_normalises_is_not_an_invention():
+    """Extraction writes "2 movements" where the page says "two movements".
+
+    The model copies the claim it was given, so a digit is checked against the
+    claims as well as the spans; otherwise every restatement of a normalised
+    number would be dropped as invented.
+    """
+    page = "The sonata has two movements."
+    fragment = "two movements"
+    start = page.index(fragment)
+    claim = Claim(
+        id="c-1",
+        text="It has 2 movements.",
+        source_ids=["wiki"],
+        spans=[Span(start=start, end=start + len(fragment), text=fragment)],
+    )
+    source = _source(text=page)
+
+    kept, _ = gate([Proposal(text="It has 2 movements.", claim_ids=("c-1",))],
+                   [claim], {"wiki": source})
+    assert kept
+
+    kept, dropped = gate([Proposal(text="It has 3 movements.", claim_ids=("c-1",))],
+                         [claim], {"wiki": source})
+    assert not kept
+    assert dropped[0].reason == "states a number no cited span contains"
 
 
 def test_a_sentence_that_rewrites_a_quotation_is_dropped():
