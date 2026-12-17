@@ -145,7 +145,7 @@ claims cannot support gets an empty document, not a paragraph.
 ## Tests and evaluation
 
 ```bash
-.venv/bin/python -m pytest -q                 # the full suite, offline, ~2s
+.venv/bin/python -m pytest -q                 # the full suite, offline, ~1 min
 .venv/bin/python -m tests.evaluation.harness  # golden set, hard gates, exit 1 on failure
 ```
 
